@@ -1,11 +1,12 @@
-﻿# -*- coding: utf-8 -*-
+# -*- coding: utf-8 -*-
 """
 ОПГ СКРИПТ – GESTAPO ВЕРСИЯ 2
 ══════════════════════════════════════════════════════════════════════════════
 ДВА НЕЗАВИСИМИ ЦИКЪЛА:
 
   ЦИКЪЛ 1 – ОСНОВЕН  →  opg.data.xlsx
-    • Само фирмите от data.txt (depth=0)
+    • ВСИЧКИ фирми от data.txt (depth=0), включително тези, които вече
+      имат участници — от тях идват данните за финансиранията
     • При 100% завършване → записва Excel ВЕДНАГА
     • Записва намерените вложени фирми в temp_shapka.jsonl
 
@@ -19,10 +20,20 @@
   • ЕИК започващ с 000 → пропуска се
   • Максимум MAX_NESTED_PER_FIRM вложени фирми от един запис
 
+СЛИВАНЕ НА УЧАСТНИЦИТЕ:
+  data.txt носи ЕГН, но няма person_id, роля и брой организации.
+  Gestapo носи тях, но не дава ЕГН и изписва имената другояче.
+  Затова двата източника се СЛИВАТ по нормализирано име, вместо единият
+  да замества другия:
+    • ЕГН от data.txt е водещо и не се презаписва
+    • person_id, роля и брой организации идват от gestapo
+    • лице само в data.txt се запазва
+    • лице само в gestapo се добавя (исторически участник)
+
 ЗАЩИТА НА ДАННИТЕ:
   • Ако gestapo не върне наименование → пазим оригинала
   • Ако gestapo върне 0 участници → пазим оригиналните
-  • Дубликати се маркират и пропускат
+  • Дубликати по ЕИК се сливат в един ред (флагът остава информативен)
   • Rate-limit → автоматично изчакване и повторен опит
 ══════════════════════════════════════════════════════════════════════════════
 """
@@ -33,6 +44,16 @@ import pandas as pd
 import requests
 from bs4 import BeautifulSoup
 from tqdm import tqdm
+
+def norm_name(n):
+    """ГЛАВНИ БУКВИ без излишни интервали.
+
+    data.txt идва от Сиела и често е с главни букви, gestapo връща имената
+    с малки. Без нормализация „ИВАН ПЕТРОВ ГЕОРГИЕВ" и „Иван Петров Георгиев"
+    са различни хора — ЕГН-то се губи и лицето се раздвоява в мрежата.
+    """
+    return ' '.join(str(n or '').upper().split())
+
 
 def safe_str(val, default='') -> str:
     if val is None: return default
@@ -622,6 +643,92 @@ def write_people(df,idx,persons,pid_to_egn):
         df.at[idx,f'Участник {pos} person_id']=pid
         df.at[idx,f'Участник {pos} ЕГН']      =pid_to_egn.get(pid) if pid else None
 
+def read_people(df, idx):
+    """Изважда вече записаните участници от реда."""
+    out = []
+    for i in range(1, MAX_PEOPLE + 1):
+        nm = safe_str(df.at[idx, f'Участник {i} ime'])
+        if not nm:
+            continue
+        out.append({
+            'name':      nm,
+            'egn':       safe_str(df.at[idx, f'Участник {i} ЕГН']) or None,
+            'person_id': safe_str(df.at[idx, f'Участник {i} person_id']) or None,
+            'role':      safe_str(df.at[idx, f'Участник {i} роля']) or None,
+            'org_count': df.at[idx, f'Участник {i} брой орг.'],
+            'src':       'data.txt',
+        })
+    return out
+
+
+def merge_people(df, idx, found, pid_to_egn, name_to_egn):
+    """Слива намерените в gestapo лица със заварените от data.txt.
+
+    Заварените идват от Сиела и носят ЕГН, но нямат person_id, роля и брой
+    организации. Gestapo носи тях, но изписва имената другояче и не дава ЕГН.
+    Съпоставяме по НОРМАЛИЗИРАНО име, за да получим пълния запис вместо да
+    заменим единия с другия.
+
+    Правила:
+      • ЕГН от data.txt е водещо и никога не се презаписва
+      • person_id, роля и брой организации идват от gestapo
+      • лице само в data.txt се запазва (Сиела го е видяла, gestapo — не)
+      • лице само в gestapo се добавя (исторически или по-нов участник)
+
+    Връща (списък, брой слети, брой нови, брой само от data.txt).
+    """
+    existing = read_people(df, idx)
+    by_norm, merged = {}, []
+    for p in existing:
+        by_norm[norm_name(p['name'])] = p
+        merged.append(p)
+
+    n_match = n_new = 0
+    for g in found:
+        k = norm_name(g['name'])
+        pid = g.get('person_id')
+        egn_by_name = name_to_egn.get(k)
+        if pid and egn_by_name and pid not in pid_to_egn:
+            pid_to_egn[pid] = egn_by_name
+
+        if k in by_norm:
+            p = by_norm[k]
+            if pid:
+                p['person_id'] = pid
+            if g.get('role'):
+                p['role'] = g['role']
+            if g.get('org_count') is not None:
+                p['org_count'] = g['org_count']
+            if not p['egn']:
+                p['egn'] = pid_to_egn.get(pid) or egn_by_name
+            p['src'] = 'слят'
+            n_match += 1
+        else:
+            p = {
+                'name':      g['name'],
+                'egn':       pid_to_egn.get(pid) or egn_by_name,
+                'person_id': pid,
+                'role':      g.get('role'),
+                'org_count': g.get('org_count'),
+                'src':       'gestapo',
+            }
+            by_norm[k] = p
+            merged.append(p)
+            n_new += 1
+
+    n_only_old = sum(1 for p in merged if p['src'] == 'data.txt')
+
+    clear_people(df, idx)
+    for pos, p in enumerate(merged[:MAX_PEOPLE], 1):
+        df.at[idx, f'Участник {pos} ime']       = p['name']
+        df.at[idx, f'Участник {pos} роля']      = p['role']
+        df.at[idx, f'Участник {pos} брой орг.'] = p['org_count']
+        df.at[idx, f'Участник {pos} person_id'] = p['person_id']
+        df.at[idx, f'Участник {pos} ЕГН']       = p['egn']
+
+    return merged, n_match, n_new, n_only_old
+
+
 def recalc_counts(df):
     pc=defaultdict(int); ec=defaultdict(int); nc=defaultdict(int)
     for _,row in df.iterrows():
@@ -662,9 +769,6 @@ def process_df(df, temp_file, session, pid_to_egn, name_to_egn,
         pbar.update(1)
         eik=safe_str(df.at[idx,'ЕИК'])
         if not eik or df.at[idx,'Processed']==1: continue
-        if safe_str(df.at[idx,'Дубликат'])=='ДА':
-            log_skip(eik,'дубликат'); continue
-
         orig_name=safe_str(df.at[idx,'Фирма'])
         orig_ppl=count_people(df.loc[idx])
         log(f'\n{"─"*60}',GREY)
@@ -704,22 +808,22 @@ def process_df(df, temp_file, session, pid_to_egn, name_to_egn,
 
         pp=False
         persons=[p for p in people if not p['is_firm']]
-        if persons:
-            clear_people(df,idx)
-            for p in persons:
-                pid=p['person_id']
-                if pid:
-                    egn=name_to_egn.get(p['name'])
-                    if egn and pid not in pid_to_egn: pid_to_egn[pid]=egn
-            write_people(df,idx,persons,pid_to_egn)
-            df.at[idx,'Брой участници']=len(persons)
-            for pos,p in enumerate(persons[:MAX_PEOPLE],1):
-                log_person(pos,p['name'],p['role'],p['person_id'],
-                           pid_to_egn.get(p['person_id']),p['org_count'])
-        elif orig_ppl>0:
-            pp=True; df.at[idx,'Брой участници']=orig_ppl
-        else:
-            df.at[idx,'Брой участници']=0
+        # Сливаме, а не заместваме: заварените от data.txt носят ЕГН, което
+        # gestapo не дава, а gestapo носи person_id и роля, които Сиела не дава.
+        merged,n_match,n_new,n_only=merge_people(
+            df,idx,persons,pid_to_egn,name_to_egn)
+        df.at[idx,'Брой участници']=len(merged)
+        if not persons and orig_ppl>0:
+            pp=True
+        for pos,p in enumerate(merged[:MAX_PEOPLE],1):
+            log_person(pos,p['name'],p['role'],p['person_id'],
+                       p['egn'],p['org_count'])
+        if n_match or n_new or n_only:
+            log(f'    Участници: {n_match} слети · {n_new} нови от gestapo · '
+                f'{n_only} само от data.txt',GREY)
+        if len(merged)>MAX_PEOPLE:
+            log(f'    ⚠ {len(merged)} участника, записват се първите '
+                f'{MAX_PEOPLE} (MAX_PEOPLE)',YELLOW)
 
         df.at[idx,'Processed']=1
         log_firm(eik,safe_str(df.at[idx,'Фирма']) or orig_name,
@@ -798,15 +902,25 @@ else:
             continue
         if cur_eik and (em:=re.search(r'ЕГН[ :]*([0-9]{10})',line)):
             egn=em.group(1); nm=re.split(r',?\s*ЕГН[ :]',line)[0].strip()
-            firms_ordered[cur_eik]['people'].add((egn,nm)); egn_by_name[nm].add(egn)
+            firms_ordered[cur_eik]['people'].add((egn,nm))
+            egn_by_name[norm_name(nm)].add(egn)
+    # Ключът е нормализираното име, за да съвпада и когато gestapo го
+    # изпише другояче. Имена с повече от едно ЕГН се пропускат — там
+    # съвпадението е двусмислено и по-добре да няма ЕГН, отколкото грешно.
     for nm,egns in egn_by_name.items():
-        if len(egns)==1: name_to_egn[nm]=list(egns)[0]
+        if len(egns)==1: name_to_egn[norm_name(nm)]=list(egns)[0]
     records=[]
     for eik,data in firms_ordered.items():
         ppl=list(data['people']); is_dup='ДА' if eik_seen[eik]>1 else None
+        # ВСИЧКИ фирми тръгват необработени. Преди тук се маркираха като
+        # готови онези, които вече имат участници от data.txt — заради което
+        # те никога не минаваха през gestapo и оставаха БЕЗ данни за
+        # финансирания, без person_id, без роли и без исторически участници.
+        # Дубликатите по ЕИК вече са слети в един ред от firms_ordered, така
+        # че флагът е само информативен и също не бива да спира обработката.
         row={'Фирма':data['name'],'ЕИК':eik,'Статус':data['status'],
              'Брой участници':len(ppl),
-             'Processed':1 if (ppl or is_dup=='ДА') else 0,
+             'Processed':0,
              'Дубликат':is_dup,'Финансирания':None}
         for i,(egn,nm) in enumerate(ppl[:MAX_PEOPLE]):
             row[f'Участник {i+1} ime']=nm; row[f'Участник {i+1} ЕГН']=egn
@@ -821,13 +935,39 @@ else:
     log(f'Намерени {len(firms_ordered)} фирми',CYAN)
 
 if os.path.exists(EGN_LOOKUP):
-    with open(EGN_LOOKUP,'r',encoding='utf-8') as f: name_to_egn=json.load(f)
+    with open(EGN_LOOKUP,'r',encoding='utf-8') as f: _raw=json.load(f)
+    # Файловете от по-стари пускания са с ненормализирани ключове
+    name_to_egn={norm_name(k):v for k,v in _raw.items()}
 
 for _,row in df_main.iterrows():
     for i in range(1,MAX_PEOPLE+1):
         pid=safe_str(row.get(f'Участник {i} person_id'))
         egn=safe_str(row.get(f'Участник {i} ЕГН'))
         if pid and len(egn)==10 and egn.isdigit(): pid_to_egn[pid]=egn
+
+# ── Миграция от по-стари пускания ────────────────────────────────────────────
+# По-старата логика маркираше като готови фирмите, които вече имат участници
+# от data.txt, и те никога не минаваха през gestapo. При продължаване от
+# temp файл тази маркировка оцелява. Разпознаваме такива редове по това, че
+# са „готови", но нямат нито person_id, нито данни за финансирания, и ги
+# връщаме за обработка.
+def _never_fetched(row):
+    if row.get('Processed') != 1:
+        return False
+    if pd.notna(row.get('Финансирания общо (€)')):
+        return False
+    for i in range(1, MAX_PEOPLE + 1):
+        if safe_str(row.get(f'Участник {i} person_id')):
+            return False
+    return True
+
+_stale = [i for i, r in df_main.iterrows() if _never_fetched(r)]
+if _stale:
+    df_main.loc[_stale, 'Processed'] = 0
+    log(f'МИГРАЦИЯ: {len(_stale):,} фирми са били маркирани като готови, '
+        f'без да са проверявани.', YELLOW + BOLD)
+    log('  Връщам ги за обработка — от тях идват данните за финансирания.',
+        GREY)
 
 log_stats(df_main,'ОСНОВЕН ЦИКЪЛ')
 
