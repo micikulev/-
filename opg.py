@@ -268,7 +268,13 @@ def log_grants(grants_data: dict):
         log(f'       • {src}: {cnt} {proj} → {eur:,.2f} €', MAGENTA)
 
 def log_person(pos, name, role, pid, egn, org):
-    log(f'    👤 [{pos}] {name}  (роля:{role} | pid={pid} | ЕГН={egn or "—"} | {org} орг.)',GREY)
+    # Полетата без стойност се изписват като тире, а не като None или nan —
+    # иначе всеки ред от data.txt изглежда като грешка.
+    def _v(x):
+        s = safe_str(x)
+        return s if s else '—'
+    log(f'    👤 [{pos}] {name}  (роля:{_v(role)} | pid={_v(pid)} | '
+        f'ЕГН={_v(egn)} | орг.:{_v(org)})',GREY)
 
 # ══════════════════════════════════════════════════════════════════════════════
 # GESTAPO ПАРСВАНЕ
@@ -284,6 +290,18 @@ STATUS_MAP = {
     'заличен':'заличен търговец','ликвидация':'в ликвидация',
     'несъстоятелност':'в несъстоятелност','прекратена':'прекратена','неактивен':'неактивен',
 }
+
+def clean_firm_name(fn):
+    """Маха залепения статус от името на фирмата.
+
+    Редът в data.txt често е „ФИРМА ЕООД, заличен, ЕИК: 123456789".
+    Разделянето по ЕИК оставя статуса в името, а правилото „по-дългото
+    име печели" после предпочита точно замърсения вариант.
+    """
+    fn = re.split(r',\s*(?:' + '|'.join(STATUS_MAP.keys()) + r')\b',
+                  fn, flags=re.IGNORECASE)[0]
+    return ' '.join(fn.split()).strip(' ,')
+
 
 def detect_status(t):
     for k,v in STATUS_MAP.items():
@@ -888,30 +906,61 @@ else:
         raw_lines=[l.strip() for l in f if l.strip()]
     egn_by_name=defaultdict(set); firms_ordered={}
     eik_seen=defaultdict(int); cur_eik=None
+    dup_people=0
     for line in tqdm(raw_lines,desc='Парсване data.txt',ncols=100):
         if em:=re.search(r'ЕИК[ :]*([0-9]{9,})',line):
             cur_eik=em.group(1); eik_seen[cur_eik]+=1
-            fn=re.split(r',?\s*ЕИК[ :]',line)[0].strip()
+            fn=clean_firm_name(re.split(r',?\s*ЕИК[ :]',line)[0])
             st='развиващ дейност'
             for k,v in STATUS_MAP.items():
                 if k in line.lower(): st=v; break
             if cur_eik not in firms_ordered:
-                firms_ordered[cur_eik]={'name':fn,'status':st,'people':set()}
-            elif len(fn)>len(firms_ordered[cur_eik]['name']):
-                firms_ordered[cur_eik]['name']=fn
+                firms_ordered[cur_eik]={'name':fn,'status':st,'people':{}}
+            else:
+                cur=firms_ordered[cur_eik]
+                if len(fn)>len(cur['name']): cur['name']=fn
+                # Ако по-късна справка показва заличаване или ликвидация,
+                # то е по-новото състояние и трябва да замени неутралното.
+                if st!='развиващ дейност' and cur['status']=='развиващ дейност':
+                    cur['status']=st
             continue
         if cur_eik and (em:=re.search(r'ЕГН[ :]*([0-9]{10})',line)):
             egn=em.group(1); nm=re.split(r',?\s*ЕГН[ :]',line)[0].strip()
-            firms_ordered[cur_eik]['people'].add((egn,nm))
+            # Ключът е ЕГН, не двойката (ЕГН, име). При обединени справки
+            # едно и също лице се среща с различно изписване и по двойката
+            # заемаше по няколко слота в една фирма.
+            ppl_map=firms_ordered[cur_eik]['people']
+            if egn in ppl_map: dup_people+=1
+            else: ppl_map[egn]=' '.join(nm.split())
             egn_by_name[norm_name(nm)].add(egn)
     # Ключът е нормализираното име, за да съвпада и когато gestapo го
     # изпише другояче. Имена с повече от едно ЕГН се пропускат — там
     # съвпадението е двусмислено и по-добре да няма ЕГН, отколкото грешно.
     for nm,egns in egn_by_name.items():
         if len(egns)==1: name_to_egn[norm_name(nm)]=list(egns)[0]
+    _blocks=sum(eik_seen.values())
+    _uniq=len(firms_ordered)
+    _rep=sum(1 for c in eik_seen.values() if c>1)
+    _saved=_blocks-_uniq
+    log('',RESET)
+    log('ОБЕДИНЯВАНЕ НА ПОВТОРЕНИЯТА',CYAN+BOLD)
+    log(f'  Блокове в data.txt      : {_blocks:,}',GREY)
+    log(f'  Отхвърлени повторения   : {_saved:,}',
+        YELLOW if _saved else GREY)
+    log(f'  УНИКАЛНИ ФИРМИ          : {_uniq:,}',GREEN+BOLD)
+    log(f'  → толкова заявки ще се направят, повторенията НЕ се проверяват',
+        GREEN)
+    if _rep:
+        log(f'  ({_rep:,} фирми се срещат по повече от веднъж)',GREY)
+    if dup_people:
+        log(f'  Отхвърлени записи за лица: {dup_people:,} '
+            f'(вече присъстват в същата фирма)',YELLOW)
+    log('  Повторенията са нормални при обединени справки до 4-то ниво.',GREY)
+    log('',RESET)
+
     records=[]
     for eik,data in firms_ordered.items():
-        ppl=list(data['people']); is_dup='ДА' if eik_seen[eik]>1 else None
+        ppl=list(data['people'].items()); is_dup='ДА' if eik_seen[eik]>1 else None
         # ВСИЧКИ фирми тръгват необработени. Преди тук се маркираха като
         # готови онези, които вече имат участници от data.txt — заради което
         # те никога не минаваха през gestapo и оставаха БЕЗ данни за
