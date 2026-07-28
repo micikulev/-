@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "opg"
+version = "2.0.0"
+description = "Мрежов анализ на фирмени взаимосвързаности"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Yordan Micikulev" }, { name = "Martin Dobrev" }]
+
+# Списъкът се държи в requirements.txt, за да не се разминават двата източника.
+dynamic = ["dependencies", "optional-dependencies"]
+
+[project.scripts]
+opg = "opg.cli:app"
+
+[project.urls]
+Repository = "https://github.com/unixsolltd/Network-analysis-of-corporate-interconnections"
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+optional-dependencies.dev = { file = ["requirements-dev.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["opg*"]
+
+[tool.setuptools.package-data]
+opg = ["export/templates/*.j2", "api/templates/*.j2"]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# RUFF
+# ══════════════════════════════════════════════════════════════════════════════
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = [
+    "E", "W",    # pycodestyle
+    "F",         # pyflakes
+    "I",         # isort
+    "UP",        # pyupgrade
+    "B",         # bugbear
+    "SIM",       # simplify
+    "RUF",       # ruff
+]
+ignore = [
+    "E501",      # дължината се следи от форматиращия, не от проверката
+    "B008",      # Depends() в подразбираща стойност е идиомът на FastAPI
+    "RUF001",    # кирилица до латиница в низовете е нарочна
+    "RUF002",
+    "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"opg/db/models.py" = ["RUF012"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["opg"]
+
+# ══════════════════════════════════════════════════════════════════════════════
+# MYPY
+# ══════════════════════════════════════════════════════════════════════════════
+[tool.mypy]
+python_version = "3.11"
+warn_unused_configs = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["opg.gui.*"]
+ignore_errors = true
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PYTEST
+# ══════════════════════════════════════════════════════════════════════════════
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

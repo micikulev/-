@@ -1,0 +1,47 @@
+# Данни с ЕГН — никога не влизат в образа
+data/
+uploads/
+exports/
+data.txt
+dlazhnici.txt
+dlazhnici*.rar
+*.xlsx
+GEPHI_*.csv
+GEPHI_*.json
+opg_report.html
+egn_lookup.json
+temp/
+temp_*.jsonl
+
+# Тайни
+.env
+.env.*
+!.env.example
+
+# Git и CI
+.git/
+.github/
+.gitignore
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Редактори
+.idea/
+.vscode/
+*.swp
+
+# Документация и дневници
+*.log
+logs/

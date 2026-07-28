@@ -1,0 +1,699 @@
+<!doctype html>
+<html lang="bg">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мрежов анализ на фирмени взаимосвързаности</title>
+<style>
+/* Нищо не се тегли отвън: инструментът работи в затворена мрежа. */
+:root {
+  --bg: #f4f5f7;  --panel: #fff;      --ink: #1c2024;   --muted: #6b7280;
+  --line: #d8dbe0; --accent: #1f4e79; --accent-ink: #fff;
+  --ok: #157347;  --warn: #b06000;    --err: #b42318;   --info: #0057b8;
+  --chip: #eef1f5;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #16181d; --panel: #1e2127;  --ink: #e6e8ea;   --muted: #9aa1ab;
+    --line: #333842; --accent: #2f6fa8; --accent-ink: #fff;
+    --ok: #4ade80; --warn: #fbbf24;    --err: #f87171;  --info: #60a5fa;
+    --chip: #272b33;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--ink);
+  font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, "DejaVu Sans", sans-serif;
+}
+header {
+  background: var(--accent); color: var(--accent-ink);
+  padding: 14px 20px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+}
+header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+header .sub { font-size: 12px; opacity: .85; }
+header .health { margin-left: auto; font-size: 12px; }
+main { max-width: 1180px; margin: 0 auto; padding: 16px 20px 60px; }
+section {
+  background: var(--panel); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px 16px; margin-bottom: 14px;
+}
+h2 {
+  font-size: 13px; text-transform: uppercase; letter-spacing: .06em;
+  color: var(--muted); margin: 0 0 12px; font-weight: 700;
+}
+.row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.row + .row { margin-top: 10px; }
+label { font-size: 13px; color: var(--muted); }
+input[type=text], input[type=number], select, textarea {
+  background: var(--bg); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 6px; padding: 6px 8px; font: inherit;
+}
+input[type=number] { width: 76px; }
+select { min-width: 220px; max-width: 100%; }
+textarea { width: 100%; min-height: 70px; resize: vertical; }
+button {
+  background: var(--accent); color: var(--accent-ink); border: 0;
+  border-radius: 6px; padding: 7px 13px; font: inherit; cursor: pointer;
+}
+button:hover:not(:disabled) { filter: brightness(1.12); }
+button:disabled { opacity: .5; cursor: not-allowed; }
+button.ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+button.danger { background: transparent; color: var(--err); border: 1px solid var(--line); }
+button.tiny { padding: 3px 8px; font-size: 12px; }
+.hint { color: var(--muted); font-size: 12px; }
+.warn { color: var(--warn); }
+.err { color: var(--err); }
+.ok { color: var(--ok); }
+.stats { display: flex; gap: 8px; flex-wrap: wrap; }
+.stat { background: var(--chip); border-radius: 6px; padding: 7px 11px; min-width: 104px; }
+.stat b { display: block; font-size: 17px; font-weight: 600; }
+.stat span { font-size: 11px; color: var(--muted); }
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+td.actions { text-align: right; white-space: nowrap; }
+tr.done td:first-child::before    { content: "● "; color: var(--ok); }
+tr.running td:first-child::before { content: "● "; color: var(--info); }
+tr.failed td:first-child::before  { content: "● "; color: var(--err); }
+tr.rate_limited td:first-child::before { content: "● "; color: var(--warn); }
+tr.pending td:first-child::before { content: "● "; color: var(--muted); }
+tr.cancelled td:first-child::before { content: "● "; color: var(--muted); }
+progress { width: 100px; height: 8px; }
+#log {
+  background: var(--bg); border: 1px solid var(--line); border-radius: 6px;
+  padding: 10px; height: 190px; overflow-y: auto; white-space: pre-wrap;
+  font-family: ui-monospace, "DejaVu Sans Mono", monospace; font-size: 12px;
+}
+dialog {
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+  color: var(--ink); max-width: 640px; width: 92%; padding: 18px;
+}
+dialog::backdrop { background: rgba(0,0,0,.5); }
+.tree { max-height: 320px; overflow-y: auto; margin: 12px 0; }
+.tree label { display: block; color: var(--ink); padding: 3px 0; font-size: 13px; }
+.busy { display: none; font-size: 12px; color: var(--muted); }
+.busy.on { display: inline; }
+.files a { color: var(--info); margin-right: 12px; font-size: 13px; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>Мрежов анализ на фирмени взаимосвързаности</h1>
+  <span class="sub">Съвместното участие в дружества е формален факт от регистъра —
+    не установява вина и не доказва съгласувани действия.</span>
+  <span class="health" id="health">проверявам…</span>
+</header>
+
+<main>
+  <!-- ── Проучване ────────────────────────────────────────────────────── -->
+  <section>
+    <div class="row">
+      <label for="project">Проучване:</label>
+      <select id="project"></select>
+      <button class="ghost" id="new-project">Ново…</button>
+      <button class="ghost" id="refresh-status">Обнови</button>
+      <span class="busy" id="busy">работя…</span>
+    </div>
+    <div class="row stats" id="stats"></div>
+  </section>
+
+  <!-- ── 1. Данни ─────────────────────────────────────────────────────── -->
+  <section>
+    <h2>1. Данни</h2>
+    <div class="row">
+      <input type="file" id="spravka-file" accept=".rtf,.txt,.docx">
+      <button id="upload-spravka">Внеси справка</button>
+      <span class="hint">.rtf / .txt / .docx от правния софтуер</span>
+    </div>
+    <!-- Списъкът на НАП идва или от качен файл, или от справочното API.
+         Показва се само единият: два източника с различна давност биха
+         показали погасен дълг като текущ. Кой — казва GET /capabilities. -->
+    <div class="row" id="nap-upload" hidden>
+      <input type="file" id="nap-file" accept=".txt">
+      <button id="upload-nap">Внеси списък на НАП</button>
+      <span class="hint">Актуалността му определя актуалността на целия анализ.</span>
+    </div>
+    <div class="row" id="nap-sync" hidden>
+      <button id="sync-nap">Обнови списъка на НАП</button>
+      <span class="hint" id="nap-sync-hint">Идва от справочното API. Тегли се
+        само нова публикация.</span>
+    </div>
+  </section>
+
+  <!-- ── 2. Обхождане ─────────────────────────────────────────────────── -->
+  <section>
+    <h2>2. Обхождане на източниците</h2>
+    <div class="row">
+      <label>Ниво:</label>
+      <label><input type="radio" name="depth" value="0" checked> от справката</label>
+      <label><input type="radio" name="depth" value="1"> вложените (шапка)</label>
+      <label><input type="radio" name="depth" value="both"> и двете</label>
+      <label for="limit">Лимит:</label>
+      <input type="number" id="limit" min="1" placeholder="всички">
+      <label><input type="checkbox" id="force"> и вече проверените</label>
+    </div>
+    <div class="row">
+      <button id="collect-gestapo">Пусни gestapo.bg</button>
+      <button id="collect-sigma">Пусни обществени поръчки (sigma)</button>
+      <span class="hint">Обхождането трае часове. При първо пускане сложи лимит —
+        задачата е възобновима и продължава след прекъсване.</span>
+    </div>
+    <!-- Показва се само при настроено справочно API. -->
+    <div class="row" id="companyinfo-row" hidden>
+      <button id="collect-registry">Пусни регистър (справочно API)</button>
+      <button id="collect-sebra">Пусни плащания по СЕБРА</button>
+      <span class="hint">Групови заявки към наш софтуер — минути, не часове.
+        Допълва gestapo, не го заменя.</span>
+    </div>
+  </section>
+
+  <!-- ── 3. Анализ ────────────────────────────────────────────────────── -->
+  <section>
+    <h2>3. Анализ и файлове</h2>
+    <div class="row">
+      <label for="min-firms">MIN_FIRMS:</label>
+      <input type="number" id="min-firms" min="1" value="3">
+      <label for="min-shared">MIN_SHARED:</label>
+      <input type="number" id="min-shared" min="1" value="2">
+      <button id="build-network">Изгради мрежата</button>
+      <span class="hint">Праговете се записват до анализа — посочвай ги в публикуван материал.</span>
+    </div>
+    <table>
+      <thead><tr>
+        <th>Анализ</th><th>Прагове</th><th>Лица</th><th>Връзки</th>
+        <th>НАП (€)</th><th>Поръчки (€)</th><th>Файлове</th>
+      </tr></thead>
+      <tbody id="runs"></tbody>
+    </table>
+  </section>
+
+  <!-- ── Задачи ───────────────────────────────────────────────────────── -->
+  <section>
+    <h2>Задачи
+      <button class="ghost tiny" id="purge-jobs" style="float:right">Изчисти приключилите</button>
+    </h2>
+    <table>
+      <thead><tr>
+        <th>Задача</th><th>Състояние</th><th>Напредък</th><th>Съобщение</th><th></th>
+      </tr></thead>
+      <tbody id="jobs"></tbody>
+    </table>
+  </section>
+
+  <!-- ── Дневник ──────────────────────────────────────────────────────── -->
+  <section>
+    <h2>Дневник</h2>
+    <div id="log"></div>
+  </section>
+</main>
+
+<!-- ── Диалог за 000-дружествата ──────────────────────────────────────── -->
+<dialog id="state-dialog">
+  <h3 style="margin-top:0">Дружества с ЕИК 000…</h3>
+  <p class="hint">Това са държавни структури, общини, партии или НПО. Не влизат
+    автоматично: едно такова дружество свързва всички с всички и прави мрежата
+    безсмислена. Избери само наистина относимите.</p>
+  <div class="tree" id="state-tree"></div>
+  <div class="row" style="justify-content:flex-end">
+    <button class="ghost" id="state-cancel">Отказ</button>
+    <button class="ghost" id="state-none">Пропусни всички</button>
+    <button id="state-ok">Внеси избраните</button>
+  </div>
+</dialog>
+
+<!-- ── Диалог за ново проучване ───────────────────────────────────────── -->
+<dialog id="project-dialog">
+  <h3 style="margin-top:0">Ново проучване</h3>
+  <div class="row"><label style="width:120px">Заглавие:</label>
+    <input type="text" id="np-name" style="flex:1"></div>
+  <div class="row"><label style="width:120px">Дълбочина:</label>
+    <select id="np-depth"><option value="2">2 ниво</option><option value="4">4 ниво</option></select>
+    <span class="hint">Второ ниво е по-тясно, но по-лесно за защита.</span></div>
+  <div class="row" style="display:block"><label>Обосновка на обхвата:</label>
+    <textarea id="np-notes" placeholder="На какво основание е избрана всяка изходна фирма."></textarea></div>
+  <div class="row" style="justify-content:flex-end">
+    <button class="ghost" id="np-cancel">Отказ</button>
+    <button id="np-ok">Създай</button>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+const API = '{{ api_prefix }}';
+
+// ── Изграждане на DOM ──────────────────────────────────────────────────────
+// Наименованията на дружествата и лицата идват от разчетен чужд HTML. Затова
+// текстът се слага само през textContent и никъде няма innerHTML: така
+// съдържание като "<img onerror=...>" в име на фирма остава текст.
+const $ = (id) => document.getElementById(id);
+
+function el(tag, options = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(options)) {
+    if (value === null || value === undefined) continue;
+    if (key === 'class') node.className = value;
+    else if (key === 'text') node.textContent = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function fill(target, ...nodes) {
+  target.replaceChildren(...nodes.flat().filter(Boolean));
+}
+
+const money = (v) => (Number(v) || 0).toLocaleString('bg-BG', {maximumFractionDigits: 0});
+
+let busyCount = 0;
+function busy(on) {
+  busyCount = Math.max(0, busyCount + (on ? 1 : -1));
+  $('busy').classList.toggle('on', busyCount > 0);
+}
+
+function log(message, cls) {
+  const time = new Date().toLocaleTimeString('bg-BG');
+  $('log').append(el('div', {class: cls, text: `[${time}] ${message}`}));
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+async function api(path, options = {}) {
+  busy(true);
+  try {
+    const response = await fetch(API + path, options);
+    if (response.status === 204) return null;
+    const text = await response.text();
+    const data = text ? JSON.parse(text) : null;
+    if (!response.ok) {
+      throw new Error(data && data.detail ? data.detail : `HTTP ${response.status}`);
+    }
+    return data;
+  } finally {
+    busy(false);
+  }
+}
+
+async function guard(action) {
+  try { await action(); }
+  catch (exc) { log('ГРЕШКА: ' + exc.message, 'err'); }
+}
+
+const slug = () => $('project').value || null;
+
+function requireProject() {
+  if (!slug()) { log('Първо избери или създай проучване.', 'warn'); return false; }
+  return true;
+}
+
+// ── Здраве ─────────────────────────────────────────────────────────────────
+async function loadHealth() {
+  try {
+    const health = await (await fetch('/health')).json();
+    $('health').textContent =
+      `версия ${health.version} · база ${health.database} · брокер ${health.broker}`;
+    $('health').style.color = health.status === 'ok' ? '' : '#ffd6d6';
+  } catch {
+    $('health').textContent = 'API-то не отговаря';
+  }
+}
+
+// ── Проучвания ─────────────────────────────────────────────────────────────
+async function loadProjects(preferred) {
+  const projects = await api('/projects');
+  fill($('project'), projects.map((p) =>
+    el('option', {value: p.slug, text: `${p.name} (${p.slug})`})));
+  if (preferred) $('project').value = preferred;
+  if (!projects.length) log('Няма проучвания — създай едно с „Ново…".', 'warn');
+  await onProjectChanged();
+}
+
+async function onProjectChanged() {
+  if (!slug()) { fill($('stats')); fill($('runs')); return; }
+  await Promise.all([loadStatus(), loadRuns(), loadJobs()]);
+}
+
+function statCard(label, value, wide) {
+  return el('div', {class: 'stat', style: wide ? 'min-width:220px' : null},
+    el('b', {text: String(value), style: wide ? 'font-size:13px' : null}),
+    el('span', {text: label}));
+}
+
+async function loadStatus() {
+  if (!slug()) return;
+  const s = await api(`/projects/${slug()}/status`);
+  fill($('stats'),
+    statCard('дружества', s.firms_total),
+    statCard('от справката', s.firms_depth0),
+    statCard('шапка', s.firms_depth1),
+    statCard('лица', s.persons),
+    statCard('участия', s.participations),
+    statCard('чакат gestapo', s.firms_gestapo_pending),
+    statCard('чакат sigma', s.firms_sigma_pending),
+    statCard('анализи', s.network_runs),
+    statCard('списък на НАП', s.nap_list || '—', true));
+  if (!s.nap_list) log('Няма внесен списък на НАП — дългът няма да се отчете.', 'warn');
+}
+
+// ── Внасяне ────────────────────────────────────────────────────────────────
+let pendingUpload = null;
+
+async function uploadSpravka() {
+  if (!requireProject()) return;
+  const file = $('spravka-file').files[0];
+  if (!file) { log('Избери файл със справка.', 'warn'); return; }
+
+  const form = new FormData();
+  form.append('file', file);
+  const preview = await api('/uploads/spravka', {method: 'POST', body: form});
+  log(`${preview.filename}: ${preview.firms} фирми · ${preview.persons} лица · ` +
+      `${preview.participations} участия · ${preview.skipped_lines} пропуснати реда`);
+
+  pendingUpload = preview;
+  if (preview.state_trees.length) {
+    fill($('state-tree'), preview.state_trees.map((tree) =>
+      el('label', {},
+        el('input', {type: 'checkbox', value: tree.eik}),
+        ` ${tree.name} (${tree.eik}) — ${tree.children} записа`)));
+    $('state-dialog').showModal();
+  } else {
+    await doIngest([]);
+  }
+}
+
+async function doIngest(includeStateEiks) {
+  if (!pendingUpload) return;
+  const accepted = await api(`/projects/${slug()}/ingest`, {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({upload_id: pendingUpload.upload_id, include_state_eiks: includeStateEiks}),
+  });
+  log(`Пуснато: внасяне (задача ${accepted.task_id.slice(0, 8)}…)`);
+  pendingUpload = null;
+  $('spravka-file').value = '';
+  await loadJobs();
+}
+
+async function uploadNap() {
+  const file = $('nap-file').files[0];
+  if (!file) { log('Избери файла със списъка на длъжниците.', 'warn'); return; }
+  const form = new FormData();
+  form.append('file', file);
+  const accepted = await api('/nap/lists', {method: 'POST', body: form});
+  log(`Пуснато: внасяне на НАП (задача ${accepted.task_id.slice(0, 8)}…)`);
+  $('nap-file').value = '';
+  await loadJobs();
+}
+
+async function syncNap() {
+  const accepted = await api('/nap/sync', {method: 'POST'});
+  log(`Пуснато: проверка за нов списък на НАП (задача ${accepted.task_id.slice(0, 8)}…)`);
+  await loadJobs();
+}
+
+// Показва само действащите бутони. Скритите биха предложили действие, което
+// отсрещната страна ще откаже.
+async function loadCapabilities() {
+  try {
+    const caps = await api('/capabilities');
+    $('nap-sync').hidden = !caps.nap_sync_enabled;
+    $('nap-upload').hidden = !caps.nap_file_upload_enabled;
+    $('companyinfo-row').hidden = !caps.companyinfo_enabled;
+    if (caps.nap_sync_enabled && caps.nap_sync_hours.length) {
+      const hours = caps.nap_sync_hours.map(h => String(h).padStart(2, '0')).join(', ');
+      $('nap-sync-hint').textContent =
+        `Идва от справочното API. Проверява се сам в ${hours} ч.; тегли се само нова публикация.`;
+    }
+  } catch (exc) {
+    // Ако не можем да попитаме, показваме качването: то работи винаги.
+    $('nap-upload').hidden = false;
+    log('Възможностите на инсталацията не се четат: ' + exc.message, 'warn');
+  }
+}
+
+// ── Обхождане ──────────────────────────────────────────────────────────────
+const limitValue = () => {
+  const raw = $('limit').value.trim();
+  return raw === '' ? null : Number(raw);
+};
+
+async function collectGestapo() {
+  if (!requireProject()) return;
+  const limit = limitValue();
+  if (limit === null && !confirm(
+      'Без лимит обхождането минава през всички непроверени дружества и може ' +
+      'да трае часове.\n\nЗадачата е възобновима и продължава след прекъсване, ' +
+      'но първия път е по-разумно да сложиш лимит.\n\nДа продължа?')) return;
+
+  const choice = document.querySelector('input[name=depth]:checked').value;
+  const depths = choice === 'both' ? [0, 1] : [Number(choice)];
+  for (const depth of depths) {
+    const accepted = await api(`/projects/${slug()}/collect/gestapo`, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({depth, force: $('force').checked, limit}),
+    });
+    log(`Пуснато обхождане на ниво ${depth} (задача ${accepted.task_id.slice(0, 8)}…)`);
+  }
+  await loadJobs();
+}
+
+async function collectSigma() {
+  if (!requireProject()) return;
+  const accepted = await api(`/projects/${slug()}/collect/sigma`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({force: $('force').checked, limit: limitValue()}),
+  });
+  log(`Пуснато: обществени поръчки (задача ${accepted.task_id.slice(0, 8)}…). ` +
+      'Иска работеща услуга selenium.');
+  await loadJobs();
+}
+
+async function collectRegistry() {
+  if (!requireProject()) return;
+  const accepted = await api(`/projects/${slug()}/collect/registry`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({force: $('force').checked, limit: limitValue(),
+                          collect_nested: true}),
+  });
+  log(`Пуснато: регистър (задача ${accepted.task_id.slice(0, 8)}…)`);
+  await loadJobs();
+}
+
+async function collectSebra() {
+  if (!requireProject()) return;
+  const accepted = await api(`/projects/${slug()}/collect/sebra`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({force: $('force').checked, limit: limitValue()}),
+  });
+  log(`Пуснато: плащания по СЕБРА (задача ${accepted.task_id.slice(0, 8)}…)`);
+  await loadJobs();
+}
+
+// ── Анализ ─────────────────────────────────────────────────────────────────
+async function buildNetwork() {
+  if (!requireProject()) return;
+  const minFirms = Number($('min-firms').value) || null;
+  const minShared = Number($('min-shared').value) || null;
+  const accepted = await api(`/projects/${slug()}/network`, {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({min_firms: minFirms, min_shared: minShared,
+                          nap_list_id: null, export: true}),
+  });
+  log(`Пуснато: изграждане на мрежата (задача ${accepted.task_id.slice(0, 8)}…). ` +
+      `Прагове MIN_FIRMS=${minFirms}, MIN_SHARED=${minShared}.`);
+  await loadJobs();
+}
+
+const FILE_LINKS = [
+  ['report_html', 'доклад', true], ['nodes_csv', 'възли', false],
+  ['edges_csv', 'ръбове', false], ['persons_xlsx', 'участници', false],
+  ['firms_xlsx', 'дружества', false], ['totals_json', 'суми', false],
+];
+
+async function loadRuns() {
+  if (!slug()) return;
+  const runs = await api(`/projects/${slug()}/runs`);
+  if (!runs.length) {
+    fill($('runs'), el('tr', {}, el('td', {colspan: '7', class: 'hint', text: 'Няма анализи.'})));
+    return;
+  }
+  fill($('runs'), runs.map((run) => {
+    const totals = run.totals || {};
+    const base = `${API}/projects/${slug()}/runs/${run.id}/files`;
+    const links = FILE_LINKS.map(([kind, label, inline]) =>
+      el('a', {
+        href: `${base}/${kind}${inline ? '?inline=true' : ''}`,
+        target: inline ? '_blank' : null,
+        rel: inline ? 'noopener' : null,
+        text: label,
+      }));
+    return el('tr', {},
+      el('td', {}, `#${run.id}`, el('br'),
+        el('span', {class: 'hint', text: (run.created_at || '').slice(0, 16).replace('T', ' ')})),
+      el('td', {text: `${run.min_firms} / ${run.min_shared}`}),
+      el('td', {text: run.node_count}),
+      el('td', {text: run.edge_count}),
+      el('td', {text: money(totals.nap_eur)}),
+      el('td', {text: money(totals.sigma_eur)}),
+      el('td', {class: 'files'}, links));
+  }));
+}
+
+// ── Задачи ─────────────────────────────────────────────────────────────────
+const KINDS = {
+  ingest: 'внасяне на справка', import_nap: 'внасяне на НАП',
+  sync_nap: 'проверка за нов списък на НАП',
+  collect_gestapo: 'обхождане gestapo', collect_sigma: 'обществени поръчки',
+  collect_registry: 'регистър (справочно API)', collect_sebra: 'плащания по СЕБРА',
+  build_network: 'изграждане на мрежата', export: 'износ на файловете',
+  run_full: 'целият конвейер',
+};
+const STATES = {
+  pending: 'чака', running: 'работи', rate_limited: 'блокирани сме — чака',
+  done: 'готово', failed: 'провалена', cancelled: 'спряна',
+};
+const ACTIVE = new Set(['pending', 'running', 'rate_limited']);
+
+function summarise(job) {
+  const r = job.result || {};
+  switch (job.kind) {
+    case 'ingest': return `${r.firms_seen || 0} фирми · ${r.persons_seen || 0} лица`;
+    case 'import_nap': return `${r.imported || 0} длъжници`;
+    case 'sync_nap':
+      // Непроменен списък е нормалният изход, не липса на резултат.
+      return r.imported
+        ? `${r.rows || 0} длъжници · публикация към ${r.remote_date || '?'}`
+        : `без промяна · ${r.reason || 'няма нова публикация'}`;
+    case 'collect_gestapo': case 'collect_sigma': case 'collect_registry':
+      return `${r.hits || 0} намерени · ${r.misses || 0} ненамерени · ${r.errors || 0} грешки`;
+    case 'collect_sebra':
+      return `${r.hits || 0} с плащания · ${r.misses || 0} без`;
+    case 'build_network': return `${r.nodes || 0} лица · ${r.edges || 0} връзки`;
+    default: return '';
+  }
+}
+
+let pollTimer = null;
+
+async function loadJobs() {
+  if (!slug()) return;
+  const jobs = await api(`/jobs?project_slug=${encodeURIComponent(slug())}&limit=15`);
+  let anyActive = false;
+
+  if (!jobs.length) {
+    fill($('jobs'), el('tr', {}, el('td', {colspan: '5', class: 'hint', text: 'Няма задачи.'})));
+  } else {
+    fill($('jobs'), jobs.map((job) => {
+      const active = ACTIVE.has(job.state);
+      anyActive = anyActive || active;
+
+      const progressCell = el('td', {});
+      if (job.total) {
+        progressCell.append(
+          el('progress', {value: job.processed, max: job.total}),
+          ` ${job.processed}/${job.total}`);
+      } else if (active) {
+        progressCell.textContent = '—';
+      }
+
+      const action = active
+        ? el('button', {class: 'ghost tiny', 'data-cancel': job.id, text: 'Прекрати'})
+        : el('button', {class: 'danger tiny', 'data-delete': job.id, text: 'Изтрий'});
+
+      return el('tr', {class: job.state},
+        el('td', {text: KINDS[job.kind] || job.kind}),
+        el('td', {text: STATES[job.state] || job.state}),
+        progressCell,
+        el('td', {class: 'hint', text: job.message || summarise(job)}),
+        el('td', {class: 'actions'}, action));
+    }));
+  }
+
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => guard(loadJobs), anyActive ? 3000 : 12000);
+}
+
+async function cancelJob(id) {
+  if (!confirm('Задачата ще бъде прекратена.\n\nСвършеното не се губи — напредъкът ' +
+               'е в базата и повторното пускане продължава оттам.\n\nДа продължа?')) return;
+  await api(`/jobs/${id}/cancel`, {method: 'POST'});
+  log(`Задача #${id} е прекратена.`, 'warn');
+  await loadJobs();
+}
+
+async function deleteJob(id) {
+  await api(`/jobs/${id}`, {method: 'DELETE'});
+  log(`Записът на задача #${id} е изтрит.`);
+  await loadJobs();
+}
+
+async function purgeJobs() {
+  if (!requireProject()) return;
+  if (!confirm('Изтрива записите на всички приключили задачи за това проучване.\n\n' +
+               'Събраните данни остават непокътнати.\n\nДа продължа?')) return;
+  const result = await api(`/jobs?project_slug=${encodeURIComponent(slug())}`, {method: 'DELETE'});
+  log(`Изчистени ${result.deleted} приключили задачи.`);
+  await loadJobs();
+}
+
+// ── Свързване на събитията ─────────────────────────────────────────────────
+$('project').onchange = () => guard(onProjectChanged);
+$('refresh-status').onclick = () => guard(onProjectChanged);
+$('upload-spravka').onclick = () => guard(uploadSpravka);
+$('upload-nap').onclick = () => guard(uploadNap);
+$('sync-nap').onclick = () => guard(syncNap);
+$('collect-gestapo').onclick = () => guard(collectGestapo);
+$('collect-sigma').onclick = () => guard(collectSigma);
+$('collect-registry').onclick = () => guard(collectRegistry);
+$('collect-sebra').onclick = () => guard(collectSebra);
+$('build-network').onclick = () => guard(buildNetwork);
+$('purge-jobs').onclick = () => guard(purgeJobs);
+
+$('jobs').onclick = (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  if (button.dataset.cancel) guard(() => cancelJob(button.dataset.cancel));
+  if (button.dataset.delete) guard(() => deleteJob(button.dataset.delete));
+};
+
+$('state-ok').onclick = () => {
+  const chosen = [...$('state-tree').querySelectorAll('input:checked')].map((i) => i.value);
+  $('state-dialog').close();
+  log(`Избрани ${chosen.length} 000-дружества.`);
+  guard(() => doIngest(chosen));
+};
+$('state-none').onclick = () => { $('state-dialog').close(); guard(() => doIngest([])); };
+$('state-cancel').onclick = () => {
+  $('state-dialog').close();
+  pendingUpload = null;
+  log('Внасянето е отказано.');
+};
+
+$('new-project').onclick = () => $('project-dialog').showModal();
+$('np-cancel').onclick = () => $('project-dialog').close();
+$('np-ok').onclick = () => guard(async () => {
+  const name = $('np-name').value.trim();
+  if (name.length < 2) { log('Въведи заглавие на проучването.', 'warn'); return; }
+  const created = await api('/projects', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({name, source_depth: Number($('np-depth').value),
+                          scope_notes: $('np-notes').value.trim() || null}),
+  });
+  $('project-dialog').close();
+  $('np-name').value = '';
+  $('np-notes').value = '';
+  log(`Създадено проучване: ${created.slug}`, 'ok');
+  await loadProjects(created.slug);
+});
+
+// ── Старт ──────────────────────────────────────────────────────────────────
+guard(loadHealth);
+guard(loadCapabilities);
+guard(() => loadProjects());
+log('Готово. Изнесените файлове съдържат ЕГН — не ги качвай никъде.');
+</script>
+</body>
+</html>

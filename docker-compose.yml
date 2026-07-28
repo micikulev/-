@@ -1,0 +1,207 @@
+# ══════════════════════════════════════════════════════════════════════════════
+# Целият инструмент с една команда:
+#
+#     cp .env.example .env
+#     docker compose up -d --build
+#
+# После:
+#     docker compose exec api python -m opg.cli project create "Проучване Х"
+#     API и документация: http://localhost:8000/docs
+#
+# Наблюдение на задачите (по избор):
+#     docker compose --profile monitoring up -d flower   → http://localhost:5555
+#
+# ВНИМАНИЕ: томът opg-data съдържа ЕГН. Не го изнасяй и не го включвай в
+# резервни копия, които напускат работната машина.
+# ══════════════════════════════════════════════════════════════════════════════
+
+x-app-env: &app-env
+  OPG_DATA_DIR: /data
+  OPG_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-opg}:${POSTGRES_PASSWORD:-opg}@db:5432/${POSTGRES_DB:-opg}
+  OPG_BROKER_URL: redis://redis:6379/0
+  OPG_RESULT_BACKEND: redis://redis:6379/1
+  OPG_SELENIUM_REMOTE_URL: http://selenium:4444/wd/hub
+  OPG_LOG_LEVEL: ${OPG_LOG_LEVEL:-INFO}
+  OPG_MIN_FIRMS: ${OPG_MIN_FIRMS:-3}
+  OPG_MIN_SHARED: ${OPG_MIN_SHARED:-2}
+  OPG_REQUEST_SLEEP: ${OPG_REQUEST_SLEEP:-2.0}
+  OPG_RATE_LIMIT_WAIT: ${OPG_RATE_LIMIT_WAIT:-1800}
+  # ── Справочно API ──────────────────────────────────────────────────────────
+  # Стойностите идват от .env и не се пишат тук: адресът и ключът са тайни, а
+  # този файл се комитва. Празен адрес изключва адаптерите.
+  #
+  # Понеже се подават като променливи на средата, те се виждат в изхода на
+  # `docker compose config` и `docker inspect`. Не изнасяй този изход навън.
+  #
+  # ВНИМАНИЕ ЗА АДРЕСА: „localhost" вътре в контейнер е самият контейнер. Ако
+  # справочното API върви на същата машина, но извън тази compose мрежа, пиши
+  # http://host.docker.internal:<порт> — заради това по-долу е зададен
+  # host-gateway. Ако върви в своя compose, свържи двете мрежи и ползвай името
+  # на услугата.
+  OPG_COMPANYINFO_URL: ${OPG_COMPANYINFO_URL:-}
+  OPG_COMPANYINFO_TOKEN: ${OPG_COMPANYINFO_TOKEN:-}
+  OPG_COMPANYINFO_TIMEOUT: ${OPG_COMPANYINFO_TIMEOUT:-120}
+  OPG_COMPANYINFO_BATCH_SIZE: ${OPG_COMPANYINFO_BATCH_SIZE:-100}
+  OPG_COMPANYINFO_SOURCES: '${OPG_COMPANYINFO_SOURCES:-["local"]}'
+  OPG_COMPANYINFO_INCLUDE_FUNDING: ${OPG_COMPANYINFO_INCLUDE_FUNDING:-false}
+  OPG_COMPANYINFO_INCLUDE_SEBRA: ${OPG_COMPANYINFO_INCLUDE_SEBRA:-true}
+  OPG_COMPANYINFO_PERSON_GRAPH: ${OPG_COMPANYINFO_PERSON_GRAPH:-false}
+  # Часове, в които услугата beat проверява за нова публикация на НАП.
+  OPG_NAP_SYNC_HOURS: ${OPG_NAP_SYNC_HOURS:-2,8,14,20}
+  OPG_NAP_SYNC_MINUTE: ${OPG_NAP_SYNC_MINUTE:-15}
+
+x-app-build: &app-build
+  build:
+    context: .
+    dockerfile: docker/Dockerfile
+  image: opg-app:latest
+  restart: unless-stopped
+  volumes:
+    - opg-data:/data
+  # Достъп до услуги на самата машина (справочното API, ако е извън compose).
+  # На Linux host.docker.internal не съществува без този ред.
+  extra_hosts:
+    - 'host.docker.internal:host-gateway'
+
+services:
+  # ── База данни ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-opg}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-opg}
+      POSTGRES_DB: ${POSTGRES_DB:-opg}
+      # Кирилицата в наименованията на дружествата иска правилно подреждане.
+      POSTGRES_INITDB_ARGS: '--encoding=UTF8 --locale=C'
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    ports:
+      # Отворено само към машината — базата съдържа ЕГН.
+      - '127.0.0.1:${POSTGRES_PORT:-5432}:5432'
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-opg} -d ${POSTGRES_DB:-opg}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # ── Опашка ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes --save 60 1
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # ── Браузър за sigma.midt.bg ───────────────────────────────────────────────
+  selenium:
+    image: selenium/standalone-chromium:latest
+    restart: unless-stopped
+    # Chrome се срива при малък /dev/shm — това е най-честата причина за
+    # „session deleted because of page crash".
+    shm_size: 2gb
+    environment:
+      SE_NODE_MAX_SESSIONS: 1
+      SE_NODE_SESSION_TIMEOUT: 300
+      SE_SCREEN_WIDTH: 1920
+      SE_SCREEN_HEIGHT: 1080
+      LANGUAGE: bg_BG.UTF-8
+    healthcheck:
+      test: ['CMD-SHELL', 'curl -fsS http://localhost:4444/wd/hub/status | grep -q "\"ready\": *true"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  # ── HTTP интерфейс ─────────────────────────────────────────────────────────
+  api:
+    <<: *app-build
+    command: api
+    environment:
+      <<: *app-env
+    ports:
+      - '127.0.0.1:${OPG_API_PORT:-8000}:8000'
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'python -c "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen(''http://localhost:8000/health'', timeout=5).status==200 else 1)"']
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ── Работник за обхождане и анализ ─────────────────────────────────────────
+  worker:
+    <<: *app-build
+    command: worker
+    environment:
+      <<: *app-env
+      OPG_QUEUES: opg
+      OPG_CONCURRENCY: ${OPG_CONCURRENCY:-2}
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ── Работник за браузърните задачи ─────────────────────────────────────────
+  # Отделен, защото една проверка в sigma трае секунди и държи браузър зает.
+  # Мащабира се с: docker compose up -d --scale worker-browser=3
+  worker-browser:
+    <<: *app-build
+    command: worker-browser
+    environment:
+      <<: *app-env
+      OPG_QUEUES: opg-browser
+      OPG_CONCURRENCY: 1
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      selenium:
+        condition: service_healthy
+
+  # ── Разписание ─────────────────────────────────────────────────────────────
+  # Проверява няколко пъти на ден дали справочното API има нова публикация на
+  # списъка на НАП. Тегли само когато наистина е нова — виж sync_debtors.
+  # Без настроено справочно API разписанието е празно и услугата стои без работа,
+  # затова е безопасно да върви винаги.
+  #
+  # ЕДИН ЕКЗЕМПЛЯР. beat не бива да се мащабира: два процеса биха пуснали една и
+  # съща задача два пъти.
+  beat:
+    <<: *app-build
+    command: beat
+    environment:
+      <<: *app-env
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  # ── Наблюдение на задачите (по избор) ──────────────────────────────────────
+  flower:
+    image: mher/flower:2.0
+    restart: unless-stopped
+    profiles: ['monitoring']
+    command: celery --broker=redis://redis:6379/0 flower --port=5555
+    ports:
+      - '127.0.0.1:5555:5555'
+    depends_on:
+      redis:
+        condition: service_healthy
+
+volumes:
+  postgres-data:
+  redis-data:
+  # Качвания, износ и кеш. СЪДЪРЖА ЕГН.
+  opg-data:
